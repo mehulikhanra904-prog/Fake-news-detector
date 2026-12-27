@@ -1,0 +1,6 @@
+# Keep scikit-learn aligned with the version used to serialize the model files.
+joblib==1.6.0
+pandas==3.1.2
+plotly==7.2.0
+scikit-learn==1.10.0
+streamlit==1.69.0

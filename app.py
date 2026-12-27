@@ -6,8 +6,6 @@ import pandas as pd
 import plotly.express as px
 from pathlib import Path
 
-from nltk.corpus import stopwords
-
 # ==========================================
 # PAGE CONFIG
 # ==========================================
@@ -298,11 +296,29 @@ div[data-testid="stMetricValue"] {
 @st.cache_resource
 def load_model():
     app_dir = Path(__file__).resolve().parent
-    model = joblib.load(app_dir / "models" / "fake_news_model.pkl")
-    vectorizer = joblib.load(app_dir / "models" / "tfidf_vectorizer.pkl")
+    model_path = app_dir / "models" / "fake_news_model.pkl"
+    vectorizer_path = app_dir / "models" / "tfidf_vectorizer.pkl"
+    missing = [path.name for path in (model_path, vectorizer_path) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "Required model artifact(s) are missing from the models/ directory: "
+            + ", ".join(missing)
+        )
+
+    model = joblib.load(model_path)
+    vectorizer = joblib.load(vectorizer_path)
+    if not hasattr(model, "predict") or not hasattr(vectorizer, "transform"):
+        raise TypeError("The saved model artifacts do not support prediction.")
+    if getattr(model, "n_features_in_", None) != len(vectorizer.vocabulary_):
+        raise ValueError("The model and TF-IDF vectorizer feature counts do not match.")
     return model, vectorizer
 
-model, vectorizer = load_model()
+try:
+    model, vectorizer = load_model()
+except (OSError, ValueError, TypeError, EOFError, ImportError) as exc:
+    st.error(f"TruthLens could not load its model artifacts: {exc}")
+    st.info("Confirm that both model files are present in the repository's models/ folder.")
+    st.stop()
 
 # ==========================================
 # PREPROCESSING
@@ -310,21 +326,15 @@ model, vectorizer = load_model()
 
 @st.cache_resource
 def load_stopwords():
-    try:
-        return set(stopwords.words("english"))
-    except LookupError:
-        return {
-            "a", "an", "and", "are", "as", "at", "be", "been", "but", "by",
-            "for", "from", "has", "had", "he", "her", "hers", "him", "his",
-            "i", "if", "in", "into", "is", "it", "its", "me", "my", "no",
-            "nor", "not", "of", "on", "or", "our", "ours", "she", "so",
-            "than", "that", "the", "their", "theirs", "them", "then", "there",
-            "these", "they", "this", "to", "up", "us", "was", "we", "were",
-            "what", "when", "where", "which", "who", "will", "with", "you",
-            "your", "yours",
-        }
+    stopwords_path = Path(__file__).resolve().parent / "models" / "english_stopwords.txt"
+    if not stopwords_path.is_file():
+        raise FileNotFoundError(f"Required preprocessing file is missing: {stopwords_path.name}")
+    return set(stopwords_path.read_text(encoding="utf-8").splitlines())
 
 stop_words = load_stopwords()
+
+if "prediction_history" not in st.session_state:
+    st.session_state.prediction_history = []
 
 def clean_text(text):
     text = str(text).lower()
@@ -418,6 +428,8 @@ with tab1:
 
         if not news_text.strip():
             st.warning("Please enter an article first.")
+        elif len(news_text) > 100_000:
+            st.warning("Please keep the article under 100,000 characters.")
 
         else:
             cleaned = clean_text(news_text)
@@ -426,26 +438,31 @@ with tab1:
                 st.warning("Please enter meaningful English text.")
 
             else:
-                with st.status("Analyzing article...", expanded=True) as status:
-                    st.write("Cleaning and processing text...")
-                    features = vectorizer.transform([cleaned])
+                try:
+                    with st.status("Analyzing article...", expanded=True) as status:
+                        st.write("Cleaning and processing text...")
+                        features = vectorizer.transform([cleaned])
 
-                    st.write("Running machine learning classification...")
-                    prediction = model.predict(features)[0]
+                        st.write("Running machine learning classification...")
+                        prediction = model.predict(features)[0]
+                        if prediction not in (0, 1):
+                            raise ValueError(f"Unexpected model output: {prediction!r}")
 
-                    result_label = "Fake News" if prediction == 0 else "Real News"
+                        result_label = "Fake News" if prediction == 0 else "Real News"
+                        st.session_state.prediction_history.append({
+                            "Article": news_text.strip(),
+                            "Prediction": result_label,
+                            "Analyzed At": time.strftime("%d-%m-%Y %H:%M:%S")
+                        })
 
-                    st.session_state.prediction_history.append({
-                        "Article": news_text.strip(),
-                        "Prediction": result_label,
-                        "Analyzed At": time.strftime("%d-%m-%Y %H:%M:%S")
-                    })
-
-                    status.update(
-                        label="Analysis completed",
-                        state="complete",
-                        expanded=False,
-                    )
+                        status.update(
+                            label="Analysis completed",
+                            state="complete",
+                            expanded=False,
+                        )
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    st.error(f"Analysis failed. Please try a different article. Details: {exc}")
+                    st.stop()
 
                 if prediction == 0:
                     st.markdown("""
@@ -543,7 +560,7 @@ with tab2:
 
         st.plotly_chart(
             fig_dataset,
-            use_container_width=True
+            width="stretch"
         )
 
     with col2:
@@ -617,7 +634,7 @@ with tab2:
 
     st.plotly_chart(
         fig_comparison,
-        use_container_width=True
+        width="stretch"
     )
 
     st.markdown("#### Detailed Model Metrics")
@@ -625,7 +642,7 @@ with tab2:
     st.dataframe(
         comparison,
         hide_index=True,
-        use_container_width=True
+        width="stretch"
     )
 
     st.divider()
@@ -662,7 +679,7 @@ with tab2:
 
     st.plotly_chart(
         fig_matrix,
-        use_container_width=True
+        width="stretch"
     )
 
     st.caption(
